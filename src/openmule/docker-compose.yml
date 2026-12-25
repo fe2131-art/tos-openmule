@@ -1,0 +1,179 @@
+# ============================================================
+# OpenMule 0.1.1 for TOS 7 (#1086)
+# - Upstream: https://github.com/muttlabs/openmule
+#   (GPL-3.0-or-later, see upstream-LICENSE.txt; GitHub repo
+#   license field says GPL-3.0, README badge says
+#   GPL-3.0-or-later, LICENSE text itself settles it:
+#   35,149 B, sha256
+#   3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986,
+#   the canonical GPLv3 text. The /license API endpoint
+#   returns spdx_id null for this repo, so the file text is
+#   the authority. No carve-out, no commercial licence.)
+#   Image definition is the upstream repo itself
+#   (docker/release.Dockerfile, built by
+#   .github/workflows/release.yml `container` job from the
+#   release binaries; platforms linux/amd64, linux/arm64,
+#   linux/arm/v7; push to ghcr.io AND docker.io/muttlabs/
+#   openmule when the Hub secrets are set -- this is the
+#   official image, not a third-party mirror).
+# - Image: muttlabs/openmule:0.1.1 on Docker Hub.
+#   Measured via the Hub + registry APIs on 2026-12-25:
+#   amd64 64,261,945 B
+#   sha256:f4f38199e50e3ae711110875c4d24dd7811f3d94bac74708636bba8c3c5f10ad,
+#   arm64 61,787,353 B
+#   sha256:099993f762760020f41da885775b385211a75bdee7843286d891dd85a0b8e648;
+#   manifest index sha256:29b0e1b8af1071171350076b95bbd63a6d98d266a91e74841fcce29a79d2f792.
+#   The version tag 0.1.1 is pinned; latest is prohibited
+#   (latest currently points at the same index digest).
+#   GitHub release v0.1.1 (2026-12-24, not a prerelease);
+#   the tag is lightweight and points at commit
+#   e40c8461715eddd7e11175abe29bc1362288ce6b, which is
+#   exactly the image label org.opencontainers.image.
+#   revision -- no DRIFT. Repo created 2026-12-19, 0 stars,
+#   0 forks; 0.1.1 is the first stable release.
+# - License: GPL-3.0-or-later.
+# - Single container, ONE published port: Web UI + REST API
+#   on 4680 inside, 19700 on the NAS (the x-app-meta web
+#   port). Plain HTTP, no TLS. The eD2K/Kad ports
+#   (4662/tcp, 4672/udp) are deliberately NOT published:
+#   the client then runs with a Low ID (see below).
+#   State lives only in /config (openmule.toml, server.met,
+#   nodes.dat, known.met, identity key, all written
+#   owner-only 0600 via write_atomic), /data/temp (part
+#   files) and /data/incoming (finished files).
+# - Non-root: the image declares USER 65532:65532 and this
+#   package repeats user "65532:65532" (verify wants user:
+#   explicit). No entrypoint script -- the entrypoint IS
+#   the static musl binary /usr/bin/openmuled (no args;
+#   default run mode). No chown/chmod/capability/setuid
+#   anywhere in the image or the daemon's start path.
+#   The D18 residual risk is the daemon's fail-closed
+#   start: Engine::start does create_dir_all(data/temp/
+#   incoming)? and load_or_create_user_hash(data_dir)?,
+#   so if the TOS appdata dir is root-owned the daemon
+#   exits 1 with "cannot start". The package relies on
+#   the TOS installer's chown (Loki #107 precedent).
+#   Boot-check Phase C measures exactly this mode. See
+#   research/terramaster-apps-1086.md section 4.
+# - Low ID (the gating question, F8): the image exposes
+#   three ports (4662/tcp, 4672/udp, 4680/tcp) and the
+#   upstream Docker example publishes all three, but TOS
+#   policy is one published port for the main function.
+#   With only 4680 published the daemon still starts, the
+#   Web UI answers, search and downloads work -- the
+#   client just runs with a Low ID: fewer sources can
+#   reach it directly and uploads are slower. Upstream
+#   README: "Stuck with a Low ID, it still reaches other
+#   Low IDs over QUIC or uTP, through a server that
+#   coordinates a hole punch or through the other side's
+#   Kad buddy." ADR 0008: "UPnP/PCP rarely works from a
+#   bridged container... the web UI shows a clear
+#   'LowID: forward ports X/Y' hint." A High ID would
+#   need 4662/tcp + 4672/udp reachable from the internet,
+#   which this package does not publish (TOS has no host
+#   network and the package must not ask the user to open
+#   router ports for it). UPnP/PCP/NAT-PMP is therefore
+#   switched OFF in this package (OPENMULE_UPNP=false):
+#   from a bridged container it cannot map router ports
+#   anyway (upstream compose.yaml says so), and the
+#   daemon otherwise sends SSDP discovery traffic and
+#   logs "No router with UPnP, PCP or NAT-PMP found"
+#   before continuing as Low ID (nat.rs map_ports --
+#   graceful, never fatal). The Low-ID posture is
+#   disclosed in all 26 langs and in Remarks.
+# - Auth (S4): the Web UI + REST API require a Bearer
+#   token by default (Authorization: Bearer <token> or
+#   ?token=...; /healthz and the static UI files are the
+#   only public paths). There is NO fixed default token:
+#   on first start, when api_bind is non-loopback and no
+#   token is configured, the daemon generates a random
+#   48-hex-char token, prints it once in the container
+#   log ("The API listens on 0.0.0.0:4680 without a token;
+#   generated one: ...", warn level) and saves it into
+#   /config/openmule.toml (0600). Restarts reuse the saved
+#   token. No literal secret is written in this file
+#   (F10). The reviewer signs in with the token from the
+#   log -- disclosed in all 26 langs and in Remarks.
+#   Scoped tokens (read/control/admin) are created in
+#   Settings > Remote access; Sonarr/Radarr use their own
+#   token via /torznab/api and /rpc (user-configured,
+#   nothing by default). MCP is stdio only
+#   (`openmuled mcp`, forwarded to /mcp); it listens on
+#   no extra port.
+# - Telemetry (C8): no telemetry, no analytics (README:
+#   "no ads, bundled toolbars or telemetry"). What the app
+#   DOES contact by default, all disclosed: a version
+#   check once a day against api.github.com/repos/
+#   muttlabs/openmule/releases (check_updates=true,
+#   read-only public list, no data sent, log notice only);
+#   the country list once a month from
+#   download.db-ip.com (countries=true, CC BY 4.0);
+#   on first start only, the server list + Kad contacts
+#   from upd.emule-security.org (server.met / nodes.dat
+#   defaults); afterwards the eD2K servers and peers the
+#   user connects to, plus the notification services the
+#   user configures (ntfy, Telegram, webhook). The media
+#   player converts files browsers cannot play with the
+#   bundled ffmpeg (Dockerfile: "Alpine for its ffmpeg").
+# - Pre-1.0: README says verbatim "openmule is young
+#   software. It downloads from and uploads to real eMule
+#   and aMule users, but it has not reached 1.0 yet.
+#   Expect rough edges". Disclosed in all 26 langs and in
+#   Remarks; not a rejection reason (the app is usable
+#   and the review lab can verify install/start/health/
+#   login/search UI), but the reviewer is told.
+# - P2P nature: eD2K/Kad is a file-sharing network; the
+#   client itself is legitimate GPL software (like a
+#   torrent client), ships no content, needs no account,
+#   and downloads only what the user adds (ed2k:// links
+#   or searches). Disclosed in Remarks.
+# - Healthcheck: the image ships a HEALTHCHECK (CMD
+#   /usr/bin/openmuled health, 30s/5s/20s). The `health`
+#   subcommand GETs http://127.0.0.1:4680/healthz and
+#   exits 0 when it answers (no token needed; /healthz
+#   is public and returns "ok"). The compose healthcheck
+#   repeats the same probe with the same values. The
+#   binary itself IS the probe tool, so no exemption is
+#   needed. /healthz is token-free.
+# - read_only is NOT set (the app writes only under the
+#   three mounted volumes). No /tmp tmpfs is declared.
+# ============================================================
+version: "3.8"
+
+services:
+  __APP_ID__:
+    image: muttlabs/openmule:0.1.1
+    container_name: __APP_ID__
+    restart: unless-stopped
+    user: "65532:65532"
+    environment:
+      - TZ=UTC
+      # UPnP/PCP/NAT-PMP port opening cannot work from a
+      # bridged TOS container (upstream compose.yaml + ADR
+      # 0008 say so); the daemon would only send SSDP
+      # discovery traffic and log "No router ... found"
+      # before continuing as Low ID. Switch it off so the
+      # Low-ID posture is explicit. See header.
+      - OPENMULE_UPNP=false
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/config:/config
+      - /Volume1/DockerAppData/__APP_ID__/temp:/data/temp
+      - /Volume1/DockerAppData/__APP_ID__/incoming:/data/incoming
+    ports:
+      - "19700:4680"
+    # Healthcheck: same probe as the image's built-in
+    # HEALTHCHECK (/usr/bin/openmuled health, which GETs
+    # /healthz on 127.0.0.1:4680, 30s/5s/20s/3 retries).
+    # /healthz is public ("ok") and needs no token. The
+    # binary itself is the probe tool; no exemption needed.
+    healthcheck:
+      test: ["CMD", "/usr/bin/openmuled", "health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+x-app-meta:
+  web:
+    port: 19700
+    protocol: http
